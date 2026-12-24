@@ -66,6 +66,49 @@ test("fallback_bins includes Windows WinGet/Scoop and Unix paths", function()
   assert_true(vim.tbl_contains(unix_bins, "/home/alice/.local/bin/deja"), "missing ~/.local/bin/deja")
 end)
 
+test("CodeCompanion qualifies handoffs and treats recall queries as positional", function()
+  local config = package.loaded["codecompanion.config"]
+  local input, pick, run = vim.ui.input, deja.pick, deja.run
+  local interactions = { chat = { slash_commands = {} }, shared = { editor_context = {} } }
+  package.loaded["codecompanion.config"] = { interactions = interactions }
+  local cc = require("codecompanion._extensions.deja")
+  cc.setup({})
+  local calls = {}
+  deja.run = function(args)
+    table.insert(calls, args)
+    return "digest"
+  end
+  vim.ui.input = function(_, callback) callback("") end
+  deja.pick = function(opts)
+    for _, item in ipairs({
+      { harness = "claude", id = "abc" },
+      { harness = "codex", id = "abc" },
+      { harness = "codex", id = "codex:abc" },
+      { harness = "", id = "abc" },
+      { id = "abc" },
+    }) do
+      opts.on_choice(item)
+    end
+  end
+  local ok, err = pcall(function()
+    interactions.chat.slash_commands.deja.callback({})
+    interactions.shared.editor_context.deja.callback({ target = "--no-hook" })
+    cc.exports.recall(" -race ")
+  end)
+  vim.ui.input, deja.pick, deja.run = input, pick, run
+  package.loaded["codecompanion.config"] = config
+  assert_true(ok, err)
+  assert_eq(calls, {
+    { "handoff", "claude:abc" },
+    { "handoff", "codex:abc" },
+    { "handoff", "codex:abc" },
+    { "handoff", "abc" },
+    { "handoff", "abc" },
+    { "recall", "--", "--no-hook" },
+    { "recall", "--", "-race" },
+  })
+end)
+
 test("M.resume passes <harness>:<id> instead of --harness", function()
   local orig_run = deja.run
   local orig_termopen = vim.fn.termopen
